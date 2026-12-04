@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Béranger Épargne</title>
-<meta name="description" content="Registre financier personnel : suivi des entrées et sorties, rapport mensuel automatique et suggestions d'épargne.">
+<meta name="description" content="Registre financier multi-secteurs : opérations, résultats par activité, suivi quotidien et prévisions mensuelles.">
 <meta name="theme-color" content="#1F6B4A">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
@@ -41,9 +41,9 @@
         <input type="file" id="importFile" accept="application/json" hidden>
       </div>
       <div class="month-nav">
-        <button id="prevMonth" aria-label="Mois précédent">‹</button>
+        <button id="prevMonth" aria-label="Mois précédent"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
         <span class="month-label" id="monthLabel">—</span>
-        <button id="nextMonth" aria-label="Mois suivant">›</button>
+        <button id="nextMonth" aria-label="Mois suivant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
         <button class="month-today" id="gotoToday">aujourd'hui</button>
       </div>
     </div>
@@ -53,7 +53,7 @@
     <span>Installez Béranger Épargne sur votre appareil pour y accéder hors ligne, comme une vraie application.</span>
     <div style="display:flex; gap:8px; flex:none;">
       <button id="installBtn">Installer</button>
-      <button class="dismiss" id="dismissInstall" aria-label="Fermer">✕</button>
+      <button class="dismiss" id="dismissInstall" aria-label="Fermer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg></button>
     </div>
   </div>
 
@@ -102,9 +102,13 @@
           <label for="fCategory">Catégorie</label>
           <select id="fCategory"></select>
         </div>
+        <div class="field">
+          <label for="fBusiness">Secteur</label>
+          <select id="fBusiness"></select>
+        </div>
         <div class="field" style="flex:2 1 160px;">
           <label for="fNote">Motif</label>
-          <input type="text" id="fNote" placeholder="ex. épicerie IGA">
+          <input type="text" id="fNote" maxlength="240" placeholder="ex. épicerie IGA">
         </div>
         <div class="field date">
           <label for="fDate">Date</label>
@@ -118,6 +122,10 @@
           </div>
         </div>
       </form>
+      <div class="ledger-filter">
+        <label for="ledgerBusinessFilter">Secteur</label>
+        <select id="ledgerBusinessFilter"></select>
+      </div>
       <div id="ledgerList"></div>
     </div>
 
@@ -146,10 +154,84 @@
         <div class="panel-head"><h2>Suggestions</h2></div>
         <div class="panel-body" id="suggestions"></div>
       </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Prévision du mois</h2>
+          <span class="hint">revenus prévus</span>
+        </div>
+        <div class="panel-body forecast">
+          <label for="forecastAmount">Montant prévu</label>
+          <div class="forecast-entry">
+            <input id="forecastAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0,00">
+            <button type="button" class="add-btn" id="saveForecast">Enregistrer</button>
+          </div>
+          <div id="forecastSummary" aria-live="polite"></div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <p class="foot-note">Sans connexion, toutes vos données restent uniquement sur cet appareil. Connectez-vous avec Google pour les synchroniser entre vos appareils. Pensez à exporter régulièrement une copie de sauvegarde. · <a href="privacy.html">Confidentialité</a></p>
+  <section class="panel business-panel">
+    <div class="panel-head">
+      <h2>Secteurs et résultats annuels</h2>
+      <span class="hint" id="yearLabel"></span>
+    </div>
+    <div class="business-layout">
+      <div class="business-management">
+        <h3>Mes secteurs</h3>
+        <form id="businessForm" class="business-form">
+          <label class="sr-only" for="businessName">Nom du secteur</label>
+          <input id="businessName" type="text" maxlength="60" placeholder="Nouveau secteur" required>
+          <button type="submit" class="add-btn">Ajouter</button>
+        </form>
+        <div id="businessList"></div>
+      </div>
+      <div class="business-results">
+        <h3>Vue annuelle</h3>
+        <div id="annualSummary" class="annual-summary"></div>
+        <div id="businessNetBars"></div>
+        <div id="businessMonthList"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel activity-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Activité journalière</h2>
+        <span class="hint">Suivez le temps et les actions par secteur</span>
+      </div>
+      <div class="day-picker" id="dayPicker" aria-label="Choisir un jour"></div>
+    </div>
+    <div class="activity-summary" id="activitySummary"></div>
+    <form id="activityForm" class="activity-form">
+      <div class="field">
+        <label for="activityBusiness">Secteur</label>
+        <select id="activityBusiness" required></select>
+      </div>
+      <div class="field activity-hours">
+        <label for="activityHours">Heures travaillées</label>
+        <input id="activityHours" type="number" min="0" max="24" step="0.25" placeholder="0">
+      </div>
+      <div class="field activity-text">
+        <label for="activityTask">Tâche / action</label>
+        <input id="activityTask" type="text" maxlength="160" placeholder="Ex. préparer une maquette">
+      </div>
+      <div class="field activity-text">
+        <label for="activityClient">Client contacté</label>
+        <input id="activityClient" type="text" maxlength="120" placeholder="Nom du client">
+      </div>
+      <div class="field activity-text">
+        <label for="activityNote">Note du jour</label>
+        <input id="activityNote" type="text" maxlength="240" placeholder="Détail facultatif">
+      </div>
+      <button type="submit" class="add-btn">Ajouter l’activité</button>
+    </form>
+    <div id="activityList"></div>
+  </section>
+
+  <p class="foot-note">Vos secteurs, activités et prévisions restent sur cet appareil. Les opérations peuvent être synchronisées avec Google. Exportez régulièrement une sauvegarde complète pour transférer toutes vos données. · <a href="privacy.html">Confidentialité</a></p>
 </div>
 
 <script type="module" src="app.js"></script>

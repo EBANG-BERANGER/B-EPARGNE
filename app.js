@@ -23,9 +23,15 @@ import {
 
   var STORAGE_KEY = "beranger-epargne:transactions";
 
-  var EXPENSE_CATS = ["Logement","Alimentation","Transport","Santé","Abonnements","Loisirs","Achats","Éducation","Épargne / Investissement","Autres"];
-  var INCOME_CATS = ["Salaire","Freelance","Rendement / Placement","Cadeau","Autre revenu"];
+  var EXPENSE_CATS = ["Logement","Alimentation","Transport","Santé","Abonnements","Loisirs","Achats","Éducation","Épargne / Investissement","Rémunération (vers perso)","Charges business","Autres"];
+  var INCOME_CATS = ["Salaire","Freelance","Vente / CA","Rendement","Rémunération (depuis business)","Cadeau","Autre revenu"];
   var SAVINGS_CAT = "Épargne / Investissement";
+  var PAYROLL_OUT = "Rémunération (vers perso)";
+  var PAYROLL_IN = "Rémunération (depuis business)";
+  var PERSONAL_ID = "personnel";
+  var BUSINESS_KEY = "beranger-epargne:businesses";
+  var ACTIVITY_KEY = "beranger-epargne:activities";
+  var FORECAST_KEY = "beranger-epargne:forecasts";
   var CAT_COLOR_VARS = {
     "Logement": "--cat-logement",
     "Alimentation": "--cat-alimentation",
@@ -59,7 +65,7 @@ import {
     return '<span class="tile-delta is-flat">— équilibré</span>';
   }
   function monthKey(d){ return d.slice(0,7); }
-  function todayISO(){ var d=new Date(); return d.toISOString().slice(0,10); }
+  function todayISO(){ return localDateKey(new Date()); }
   function uid(){ return (crypto && crypto.randomUUID) ? crypto.randomUUID() : ("tx-" + Date.now() + "-" + Math.random().toString(36).slice(2)); }
   function shiftMonthKey(key, delta){
     var parts = key.split("-").map(Number);
@@ -86,14 +92,15 @@ import {
   function escapeHtml(s){
     var d = document.createElement("div");
     d.textContent = s;
-    return d.innerHTML;
+    return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   // ---- persistence (local to this browser/device) ----
   function loadTx(){
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch(e){
       console.error("Lecture du registre impossible", e);
       return [];
@@ -110,13 +117,83 @@ import {
     }
   }
 
+  function loadJson(key, fallback){
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch(e){
+      console.error("Lecture des données impossible", key, e);
+      return fallback;
+    }
+  }
+  function saveJson(key, value){
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch(e){
+      console.error("Écriture des données impossible", key, e);
+      alert("Impossible d'enregistrer ces données. Exportez une sauvegarde et libérez de l'espace sur cet appareil.");
+      return false;
+    }
+  }
+  function loadBusinesses(){
+    var list = loadJson(BUSINESS_KEY, []);
+    if (!Array.isArray(list)) list = [];
+    return loadBusinessesFromState(list);
+  }
+  function loadBusinessesFromState(list){
+    var valid = list.filter(function(b){
+      return b && typeof b.id === "string" && /^[A-Za-z0-9_-]+$/.test(b.id) &&
+        typeof b.name === "string" && b.name.trim();
+    }).map(function(b){
+      return b.id === PERSONAL_ID
+        ? { id:PERSONAL_ID, name:"Personnel", isLocked:true }
+        : { id:b.id, name:b.name.trim().slice(0,60), isLocked:false };
+    });
+    if (!valid.some(function(b){ return b.id === PERSONAL_ID; })){
+      valid.unshift({ id:PERSONAL_ID, name:"Personnel", isLocked:true });
+    }
+    return valid;
+  }
+  function businessIdFor(tx){
+    return tx && tx.businessId || PERSONAL_ID;
+  }
+  function businessName(id){
+    var found = state.businesses.find(function(b){ return b.id === id; });
+    return found ? found.name : "Secteur supprimé";
+  }
+  function persistAllData(){
+    saveTx(state.allTx);
+    saveJson(BUSINESS_KEY, state.businesses);
+    saveJson(ACTIVITY_KEY, state.activities);
+    saveJson(FORECAST_KEY, state.forecasts);
+  }
+  function loadActivities(){
+    var list = loadJson(ACTIVITY_KEY, []);
+    return Array.isArray(list) ? list.filter(function(a){
+      return a && typeof a.id === "string" && typeof a.date === "string";
+    }) : [];
+  }
+  function loadForecasts(){
+    var forecasts = loadJson(FORECAST_KEY, {});
+    return forecasts && typeof forecasts === "object" && !Array.isArray(forecasts) ? forecasts : {};
+  }
+
   var state = {
-    allTx: loadTx(),
+    allTx: loadTx().filter(function(t){ return t && typeof t === "object"; })
+      .map(function(t){ return Object.assign({}, t, { businessId:businessIdFor(t) }); }),
+    businesses: loadBusinesses(),
+    activities: loadActivities(),
+    forecasts: loadForecasts(),
     currentMonth: monthKey(todayISO()),
+    selectedDate: todayISO(),
+    businessFilter: "all",
     formType: "expense",
     editingId: null,
     user: null
   };
+  saveTx(state.allTx);
+  saveJson(BUSINESS_KEY, state.businesses);
 
   // ---- compte Google + synchronisation Firestore ----
   function setSyncStatus(text, cls){
@@ -139,7 +216,10 @@ import {
 
     unsubscribeTx = onSnapshot(colRef, function(snap){
       var list = [];
-      snap.forEach(function(d){ list.push(d.data()); });
+      snap.forEach(function(d){
+        var tx = d.data();
+        list.push(Object.assign({}, tx, { businessId:businessIdFor(tx) }));
+      });
       state.allTx = list;
       saveTx(list); // copie locale, pour lecture hors-ligne même connecté
       render();
@@ -199,6 +279,18 @@ import {
     }
   }
 
+  function removeTx(id){
+    if (state.user){
+      deleteDoc(doc(db, "users", state.user.uid, "transactions", id)).catch(function(e){
+        console.error("Suppression Firestore impossible", e);
+        setSyncStatus("Erreur de synchronisation", "offline");
+      });
+    } else {
+      state.allTx = state.allTx.filter(function(x){ return x.id !== id; });
+      saveTx(state.allTx);
+    }
+  }
+
   // ---- theme (light/dark/auto), CSS already defines the variables ----
   var THEME_KEY = "beranger-epargne:theme";
   var THEME_LABELS = { system: "Thème : auto", light: "Thème : clair", dark: "Thème : sombre" };
@@ -225,8 +317,33 @@ import {
     sel.innerHTML = list.map(function(c){ return '<option value="'+c+'">'+c+'</option>'; }).join("");
   }
 
+  function populateBusinessSelects(){
+    var selects = [
+      { el:document.getElementById("fBusiness"), selected:document.getElementById("fBusiness").value || PERSONAL_ID },
+      { el:document.getElementById("activityBusiness"), selected:document.getElementById("activityBusiness").value || PERSONAL_ID },
+      { el:document.getElementById("ledgerBusinessFilter"), selected:state.businessFilter }
+    ];
+    selects.forEach(function(item){
+      var isFilter = item.el.id === "ledgerBusinessFilter";
+      var options = isFilter ? '<option value="all">Tous les secteurs</option>' : "";
+      options += state.businesses.map(function(b){
+        return '<option value="'+escapeHtml(b.id)+'">'+escapeHtml(b.name)+'</option>';
+      }).join("");
+      item.el.innerHTML = options;
+      item.el.value = isFilter ? state.businessFilter : item.selected;
+      if (!item.el.value) item.el.value = PERSONAL_ID;
+    });
+  }
+
   document.getElementById("fDate").value = todayISO();
   populateCategorySelect();
+  populateBusinessSelects();
+  document.getElementById("activityBusiness").value = PERSONAL_ID;
+
+  document.getElementById("ledgerBusinessFilter").addEventListener("change", function(){
+    state.businessFilter = this.value;
+    render();
+  });
 
   document.getElementById("btnExpense").addEventListener("click", function(){ setFormType("expense"); });
   document.getElementById("btnIncome").addEventListener("click", function(){ setFormType("income"); });
@@ -270,6 +387,7 @@ import {
       tx.category = category;
       tx.note = note;
       tx.date = date;
+      tx.businessId = document.getElementById("fBusiness").value || PERSONAL_ID;
     } else {
       tx = {
         id: uid(),
@@ -278,10 +396,43 @@ import {
         category: category,
         note: note,
         date: date,
+        businessId: document.getElementById("fBusiness").value || PERSONAL_ID,
         createdAt: new Date().toISOString()
       };
     }
-    persistTx(tx);
+    if (tx.pairedTransferId){
+      var paired = state.allTx.find(function(t){ return t.id === tx.pairedTransferId; });
+      var isPayroll = (tx.type === "expense" && tx.category === PAYROLL_OUT) ||
+        (tx.type === "income" && tx.category === PAYROLL_IN);
+      if (isPayroll && paired){
+        paired.amount = tx.amount;
+        paired.note = tx.note;
+        paired.date = tx.date;
+        persistTx(paired);
+      } else {
+        if (paired) removeTx(paired.id);
+        delete tx.pairedTransferId;
+      }
+      persistTx(tx);
+    } else if (tx.type === "expense" && tx.category === PAYROLL_OUT && tx.businessId !== PERSONAL_ID){
+      var paymentId = uid();
+      tx.pairedTransferId = paymentId;
+      var payment = {
+        id:paymentId,
+        type:"income",
+        amount:tx.amount,
+        category:PAYROLL_IN,
+        note:tx.note,
+        date:tx.date,
+        businessId:PERSONAL_ID,
+        pairedTransferId:tx.id,
+        createdAt:tx.createdAt
+      };
+      persistTx(tx);
+      persistTx(payment);
+    } else {
+      persistTx(tx);
+    }
     stopEditing();
   });
 
@@ -298,6 +449,8 @@ import {
     document.getElementById("fCategory").value = t.category;
     document.getElementById("fNote").value = t.note || "";
     document.getElementById("fDate").value = t.date;
+    populateBusinessSelects();
+    document.getElementById("fBusiness").value = businessIdFor(t);
     document.getElementById("submitBtn").textContent = "Enregistrer";
     document.getElementById("cancelEditBtn").hidden = false;
     document.getElementById("addForm").scrollIntoView({ behavior:"smooth", block:"nearest" });
@@ -310,6 +463,8 @@ import {
     document.getElementById("addForm").reset();
     document.getElementById("fDate").value = todayISO();
     setFormType("expense");
+    populateBusinessSelects();
+    document.getElementById("fBusiness").value = PERSONAL_ID;
     document.getElementById("submitBtn").textContent = "Ajouter";
     document.getElementById("cancelEditBtn").hidden = true;
   }
@@ -325,21 +480,24 @@ import {
     var label = t ? ((t.note || t.category) + " — " + money(t.amount)) : "cette opération";
     if (!confirm("Supprimer " + label + " ? Cette action est irréversible.")) return;
     if (state.editingId === id) stopEditing();
-    if (state.user){
-      deleteDoc(doc(db, "users", state.user.uid, "transactions", id)).catch(function(e){
-        console.error("Suppression Firestore impossible", e);
-        setSyncStatus("Erreur de synchronisation", "offline");
-      });
-    } else {
-      state.allTx = state.allTx.filter(function(x){ return x.id !== id; });
-      saveTx(state.allTx);
-      render();
-    }
+    var pairedId = t && t.pairedTransferId;
+    removeTx(id);
+    if (pairedId) removeTx(pairedId);
+    if (!state.user) render();
   }
 
   // ---- export / import ----
   document.getElementById("exportBtn").addEventListener("click", function(){
-    var blob = new Blob([JSON.stringify(state.allTx, null, 2)], { type: "application/json" });
+    var backup = {
+      format:"beranger-epargne",
+      version:2,
+      exportedAt:new Date().toISOString(),
+      transactions:state.allTx,
+      businesses:state.businesses,
+      activities:state.activities,
+      forecasts:state.forecasts
+    };
+    var blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     var stamp = todayISO();
@@ -361,31 +519,318 @@ import {
     reader.onload = function(){
       try {
         var incoming = JSON.parse(reader.result);
-        if (!Array.isArray(incoming)) throw new Error("format inattendu");
-        var existingIds = new Set(state.allTx.map(function(t){ return t.id; }));
-        var added = 0;
-        incoming.forEach(function(t){
-          if (t && t.id && !existingIds.has(t.id) && typeof t.amount === "number" && t.date){
-            existingIds.add(t.id);
-            added++;
-            if (state.user){
-              setDoc(doc(db, "users", state.user.uid, "transactions", t.id), t).catch(function(e){
-                console.error("Import Firestore impossible", e);
-              });
-            } else {
-              state.allTx.push(t);
-            }
+        var backup = Array.isArray(incoming) ? { transactions:incoming } : incoming;
+        if (!backup || !Array.isArray(backup.transactions)) throw new Error("format inattendu");
+
+        var businessIds = new Set(state.businesses.map(function(b){ return b.id; }));
+        var businesses = Array.isArray(backup.businesses) ? backup.businesses : [];
+        businesses.forEach(function(b){
+          if (b && typeof b.id === "string" && /^[A-Za-z0-9_-]+$/.test(b.id) &&
+              typeof b.name === "string" && b.name.trim() &&
+              b.id !== PERSONAL_ID && !businessIds.has(b.id)){
+            state.businesses.push({ id:b.id, name:b.name.trim().slice(0,60), isLocked:false });
+            businessIds.add(b.id);
           }
         });
-        if (!state.user){ saveTx(state.allTx); render(); }
+        state.businesses = loadBusinessesFromState(state.businesses);
+
+        var existingIds = new Set(state.allTx.map(function(t){ return t.id; }));
+        var added = 0;
+        backup.transactions.forEach(function(t){
+          if (t && typeof t.id === "string" && /^[A-Za-z0-9_-]+$/.test(t.id) && !existingIds.has(t.id) &&
+              typeof t.amount === "number" && Number.isFinite(t.amount) && t.amount > 0 &&
+              typeof t.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.date) &&
+              (t.type === "income" || t.type === "expense")){
+            existingIds.add(t.id);
+            added++;
+            var category = t.category;
+            if (category === "Rendement / Placement") category = "Rendement";
+            var categories = t.type === "income" ? INCOME_CATS : EXPENSE_CATS;
+            var importedTx = {
+              id:t.id,
+              type:t.type,
+              amount:Math.round(t.amount*100)/100,
+              category:typeof category === "string" && categories.indexOf(category) !== -1
+                ? category : (t.type === "income" ? "Autre revenu" : "Autres"),
+              note:typeof t.note === "string" ? t.note.slice(0,240) : "",
+              date:t.date,
+              businessId:businessIds.has(t.businessId) ? t.businessId : PERSONAL_ID,
+              createdAt:typeof t.createdAt === "string" ? t.createdAt : new Date().toISOString()
+            };
+            if (typeof t.pairedTransferId === "string" && /^[A-Za-z0-9_-]+$/.test(t.pairedTransferId)){
+              importedTx.pairedTransferId = t.pairedTransferId;
+            }
+            state.allTx.push(importedTx);
+            if (state.user) persistTx(importedTx);
+          }
+        });
+        var activityIds = new Set(state.activities.map(function(a){ return a.id; }));
+        (Array.isArray(backup.activities) ? backup.activities : []).forEach(function(a){
+          if (a && typeof a.id === "string" && /^[A-Za-z0-9_-]+$/.test(a.id) &&
+              !activityIds.has(a.id) && typeof a.date === "string" &&
+              /^\d{4}-\d{2}-\d{2}$/.test(a.date)){
+            a.businessId = businessIds.has(a.businessId) ? a.businessId : PERSONAL_ID;
+            state.activities.push({
+              id:a.id,
+              date:a.date,
+              businessId:a.businessId,
+              hours:typeof a.hours === "number" && Number.isFinite(a.hours) ? Math.min(24, Math.max(0, a.hours)) : null,
+              task:typeof a.task === "string" ? a.task.slice(0,160) : "",
+              client:typeof a.client === "string" ? a.client.slice(0,120) : "",
+              note:typeof a.note === "string" ? a.note.slice(0,240) : "",
+              createdAt:typeof a.createdAt === "string" ? a.createdAt : new Date().toISOString()
+            });
+            activityIds.add(a.id);
+          }
+        });
+        if (backup.forecasts && typeof backup.forecasts === "object" && !Array.isArray(backup.forecasts)){
+          Object.keys(backup.forecasts).forEach(function(key){
+            var value = backup.forecasts[key];
+            if (/^\d{4}-\d{2}$/.test(key) && typeof value === "number" && Number.isFinite(value) && value >= 0){
+              state.forecasts[key] = value;
+            }
+          });
+        }
+        persistAllData();
+        render();
         alert(added + " opération(s) importée(s).");
       } catch(err){
+        console.error("Import JSON impossible", err);
         alert("Ce fichier ne ressemble pas à une sauvegarde valide de Béranger Épargne.");
       }
       document.getElementById("importFile").value = "";
     };
     reader.readAsText(file);
   });
+
+  document.getElementById("businessForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var input = document.getElementById("businessName");
+    var name = input.value.trim();
+    if (!name) return;
+    if (state.businesses.some(function(b){ return b.name.toLocaleLowerCase() === name.toLocaleLowerCase(); })){
+      alert("Un secteur porte déjà ce nom.");
+      return;
+    }
+    state.businesses.push({ id:"business-"+uid(), name:name.slice(0,60), isLocked:false });
+    persistAllData();
+    input.value = "";
+    render();
+  });
+
+  document.getElementById("businessList").addEventListener("click", function(e){
+    var button = e.target.closest("button[data-action]");
+    if (!button) return;
+    var business = state.businesses.find(function(b){ return b.id === button.dataset.id; });
+    if (!business || business.isLocked) return;
+    if (button.dataset.action === "rename"){
+      var name = prompt("Nouveau nom du secteur :", business.name);
+      if (name === null) return;
+      name = name.trim();
+      if (!name) { alert("Le nom du secteur ne peut pas être vide."); return; }
+      if (state.businesses.some(function(b){ return b.id !== business.id && b.name.toLocaleLowerCase() === name.toLocaleLowerCase(); })){
+        alert("Un secteur porte déjà ce nom.");
+        return;
+      }
+      business.name = name.slice(0,60);
+    } else if (button.dataset.action === "delete"){
+      var inUse = state.allTx.some(function(t){ return businessIdFor(t) === business.id; }) ||
+        state.activities.some(function(a){ return a.businessId === business.id; });
+      if (inUse){
+        alert("Ce secteur est lié à des opérations ou activités. Réaffectez-les avant de le supprimer.");
+        return;
+      }
+      if (!confirm("Supprimer le secteur « "+business.name+" » ?")) return;
+      state.businesses = state.businesses.filter(function(b){ return b.id !== business.id; });
+      if (state.businessFilter === business.id) state.businessFilter = "all";
+    }
+    persistAllData();
+    render();
+  });
+
+  document.getElementById("saveForecast").addEventListener("click", function(){
+    var value = document.getElementById("forecastAmount").value;
+    if (value === ""){
+      delete state.forecasts[state.currentMonth];
+    } else {
+      var amount = Number(value);
+      if (!Number.isFinite(amount) || amount < 0){
+        alert("Saisissez un montant de prévision valide.");
+        return;
+      }
+      state.forecasts[state.currentMonth] = Math.round(amount*100)/100;
+    }
+    persistAllData();
+    render();
+  });
+
+  function localDateKey(date){
+    return date.getFullYear()+"-"+String(date.getMonth()+1).padStart(2,"0")+"-"+String(date.getDate()).padStart(2,"0");
+  }
+  document.getElementById("activityForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var hoursInput = document.getElementById("activityHours").value;
+    var hours = hoursInput === "" ? null : Number(hoursInput);
+    var task = document.getElementById("activityTask").value.trim();
+    var client = document.getElementById("activityClient").value.trim();
+    var note = document.getElementById("activityNote").value.trim();
+    var activityBusinessId = document.getElementById("activityBusiness").value || PERSONAL_ID;
+    if (hours !== null && (!Number.isFinite(hours) || hours <= 0 || hours > 24)){
+      alert("Les heures doivent être comprises entre 0 et 24.");
+      return;
+    }
+    if (hours === null && !task && !client && !note){
+      alert("Ajoutez au moins une heure, une action, un client ou une note.");
+      return;
+    }
+    state.activities.push({
+      id:"activity-"+uid(),
+      businessId:activityBusinessId,
+      date:state.selectedDate,
+      hours:hours,
+      task:task.slice(0,160),
+      client:client.slice(0,120),
+      note:note.slice(0,240),
+      createdAt:new Date().toISOString()
+    });
+    persistAllData();
+    this.reset();
+    document.getElementById("activityBusiness").value = activityBusinessId;
+    render();
+  });
+  document.getElementById("dayPicker").addEventListener("click", function(e){
+    var button = e.target.closest("button[data-date]");
+    if (!button) return;
+    state.selectedDate = button.dataset.date;
+    render();
+  });
+  document.getElementById("activityList").addEventListener("click", function(e){
+    var button = e.target.closest("button[data-delete]");
+    if (!button) return;
+    if (!confirm("Supprimer cette activité ?")) return;
+    state.activities = state.activities.filter(function(a){ return a.id !== button.dataset.delete; });
+    persistAllData();
+    render();
+  });
+
+  function renderBusinessManagement(){
+    var el = document.getElementById("businessList");
+    el.innerHTML = state.businesses.map(function(b){
+      return '<div class="business-row"><span>'+escapeHtml(b.name)+'</span>'
+        + (b.isLocked ? '<span class="locked-label">Toujours présent</span>' :
+          '<div class="business-actions"><button type="button" data-action="rename" data-id="'+escapeHtml(b.id)+'">Renommer</button>'
+          + '<button type="button" data-action="delete" data-id="'+escapeHtml(b.id)+'" aria-label="Supprimer '+escapeHtml(b.name)+'">Supprimer</button></div>')
+        + '</div>';
+    }).join("");
+  }
+
+  function renderAnnualAndBusinesses(){
+    var year = state.currentMonth.slice(0,4);
+    document.getElementById("yearLabel").textContent = year;
+    var yearTx = state.allTx.filter(function(t){ return t.date.slice(0,4) === year; });
+    var yearly = summarize(yearTx);
+    document.getElementById("annualSummary").innerHTML =
+      reportLine("Entrées", money(yearly.income), null) +
+      reportLine("Sorties", money(yearly.expense + yearly.savings), null) +
+      reportLine("Solde net", money(yearly.income - yearly.expense - yearly.savings), null);
+
+    var netByBusiness = state.businesses.map(function(b){
+      var txs = yearTx.filter(function(t){ return businessIdFor(t) === b.id; });
+      var inTotal = txs.filter(function(t){ return t.type === "income"; })
+        .reduce(function(sum,t){ return sum+t.amount; },0);
+      var outTotal = txs.filter(function(t){ return t.type === "expense" && t.category !== SAVINGS_CAT; })
+        .reduce(function(sum,t){ return sum+t.amount; },0);
+      return { business:b, net:inTotal-outTotal };
+    });
+    var max = Math.max(1, netByBusiness.reduce(function(m,x){ return Math.max(m,Math.abs(x.net)); },0));
+    document.getElementById("businessNetBars").innerHTML = netByBusiness.map(function(item){
+      var width = item.net === 0 ? 0 : Math.max(3,Math.round(Math.abs(item.net)/max*100));
+      var tone = item.net < 0 ? "negative" : "positive";
+      return '<div class="business-net"><div class="bar-top"><span>'+escapeHtml(item.business.name)+'</span><span class="num">'+money(item.net)+'</span></div>'
+        + '<div class="bar-track"><div class="bar-fill '+tone+'" style="width:'+width+'%"></div></div></div>';
+    }).join("");
+
+    var monthTx = txForMonth(state.currentMonth);
+    document.getElementById("businessMonthList").innerHTML = state.businesses.map(function(b){
+      var txs = monthTx.filter(function(t){ return businessIdFor(t) === b.id; });
+      var result = txs.reduce(function(sum,t){
+        if (t.type === "income") return sum+t.amount;
+        return sum-(t.category === SAVINGS_CAT ? 0 : t.amount);
+      },0);
+      var income = txs.filter(function(t){ return t.type === "income"; })
+        .reduce(function(sum,t){ return sum+t.amount; },0);
+      var expense = txs.filter(function(t){ return t.type === "expense" && t.category !== SAVINGS_CAT; })
+        .reduce(function(sum,t){ return sum+t.amount; },0);
+      return '<div class="business-month-row"><div><strong>'+escapeHtml(b.name)+'</strong><span class="hint">'+money(income)+' d’entrées · '+money(expense)+' de sorties</span></div>'
+        + '<span class="num '+(result < 0 ? "negative-text" : "positive-text")+'">'+money(result)+'</span></div>';
+    }).join("");
+  }
+
+  function renderForecast(cur){
+    var amount = state.forecasts[state.currentMonth];
+    var input = document.getElementById("forecastAmount");
+    input.value = typeof amount === "number" ? amount : "";
+    var summary = document.getElementById("forecastSummary");
+    if (typeof amount !== "number"){
+      summary.innerHTML = '<p class="hint">Aucune prévision enregistrée pour ce mois.</p>';
+      return;
+    }
+    var actual = txForMonth(state.currentMonth).filter(function(t){
+      return t.type === "income" && t.category !== PAYROLL_IN;
+    }).reduce(function(sum,t){ return sum+t.amount; },0);
+    var delta = actual - amount;
+    var progress = amount > 0 ? Math.min(100,Math.round(actual/amount*100)) : (actual > 0 ? 100 : 0);
+    summary.innerHTML = '<div class="forecast-values"><span>Réel <strong class="num">'+money(actual)+'</strong></span>'
+      + '<span>Prévu <strong class="num">'+money(amount)+'</strong></span>'
+      + '<span class="'+(delta >= 0 ? "positive-text" : "negative-text")+'">Écart <strong class="num">'+(delta >= 0 ? "+" : "−")+money(Math.abs(delta))+'</strong></span></div>'
+      + '<div class="bar-track forecast-track"><div class="bar-fill '+(delta >= 0 ? "positive" : "negative")+'" style="width:'+progress+'%"></div></div>'
+      + '<p class="hint">'+progress+'% de la prévision atteinte</p>';
+  }
+
+  function renderActivity(){
+    var picker = document.getElementById("dayPicker");
+    var selected = new Date(state.selectedDate+"T00:00:00");
+    var days = [];
+    for (var i=6; i>=0; i--){
+      var date = new Date(selected);
+      date.setDate(selected.getDate()-i);
+      days.push(date);
+    }
+    picker.innerHTML = days.map(function(date){
+      var key = localDateKey(date);
+      var weekday = new Intl.DateTimeFormat("fr-CA",{weekday:"short"}).format(date).replace(".","");
+      return '<button type="button" data-date="'+key+'" class="'+(key === state.selectedDate ? "selected" : "")+'" aria-pressed="'+(key === state.selectedDate)+'">'
+        + '<span>'+escapeHtml(weekday)+'</span><strong>'+date.getDate()+'</strong></button>';
+    }).join("");
+
+    var dailyTx = state.allTx.filter(function(t){ return t.date === state.selectedDate; });
+    var daily = summarize(dailyTx);
+    var activities = state.activities.filter(function(a){ return a.date === state.selectedDate; });
+    var hours = activities.reduce(function(sum,a){ return sum+(typeof a.hours === "number" ? a.hours : 0); },0);
+    var actions = activities.filter(function(a){ return a.task; }).length;
+    var clients = activities.filter(function(a){ return a.client; }).length;
+    document.getElementById("activitySummary").innerHTML =
+      '<div><span>Entrées du jour</span><strong class="num positive-text">'+money(daily.income)+'</strong></div>'
+      + '<div><span>Sorties du jour</span><strong class="num negative-text">'+money(daily.expense+daily.savings)+'</strong></div>'
+      + '<div><span>Heures loggées</span><strong class="num">'+hours.toLocaleString("fr-CA")+' h</strong></div>'
+      + '<div><span>Actions / clients</span><strong class="num">'+actions+' / '+clients+'</strong></div>';
+    var list = document.getElementById("activityList");
+    if (!activities.length){
+      list.innerHTML = '<div class="empty">Aucune activité enregistrée pour cette journée.</div>';
+      return;
+    }
+    activities.sort(function(a,b){ return (b.createdAt||"").localeCompare(a.createdAt||""); });
+    list.innerHTML = activities.map(function(a){
+      var details = [];
+      if (a.hours) details.push(escapeHtml(String(a.hours))+" h");
+      if (a.task) details.push(escapeHtml(a.task));
+      if (a.client) details.push("Client : "+escapeHtml(a.client));
+      if (a.note) details.push(escapeHtml(a.note));
+      return '<div class="activity-row"><div><strong>'+escapeHtml(businessName(a.businessId))+'</strong>'
+        + '<p>'+details.join('<span class="activity-separator"> · </span>')+'</p></div>'
+        + '<button type="button" data-delete="'+escapeHtml(a.id)+'" aria-label="Supprimer cette activité">Supprimer</button></div>';
+    }).join("");
+  }
 
   function txForMonth(key){
     return state.allTx.filter(function(t){ return monthKey(t.date) === key; });
@@ -396,10 +841,13 @@ import {
     var byCat = {};
     txs.forEach(function(t){
       if (t.type === "income"){
-        income += t.amount;
+        if (t.category !== PAYROLL_IN) income += t.amount;
       } else {
         if (t.category === SAVINGS_CAT){ savings += t.amount; }
-        else { expense += t.amount; byCat[t.category] = (byCat[t.category]||0) + t.amount; }
+        else if (t.category !== PAYROLL_OUT){
+          expense += t.amount;
+          byCat[t.category] = (byCat[t.category]||0) + t.amount;
+        }
       }
     });
     return { income:income, expense:expense, savings:savings, byCat:byCat, leftover: income - expense - savings };
@@ -407,6 +855,8 @@ import {
 
   function render(){
     document.getElementById("monthLabel").textContent = monthLabel(state.currentMonth);
+    populateBusinessSelects();
+    renderBusinessManagement();
 
     var monthTx = txForMonth(state.currentMonth);
     var prevKey = shiftMonthKey(state.currentMonth, -1);
@@ -425,13 +875,19 @@ import {
     document.getElementById("tileSaveSub").innerHTML = trendChip(cur.savings, prev.savings, true);
     document.getElementById("tileLeftSub").innerHTML = leftoverChip(cur.leftover);
 
-    document.getElementById("txCount").textContent = monthTx.length + (monthTx.length>1 ? " opérations" : " opération");
+    var visibleTx = state.businessFilter === "all" ? monthTx : monthTx.filter(function(t){
+      return businessIdFor(t) === state.businessFilter;
+    });
+    document.getElementById("txCount").textContent = visibleTx.length + (visibleTx.length>1 ? " opérations" : " opération");
 
-    renderLedger(monthTx);
+    renderLedger(visibleTx);
     renderReport(cur, prev, prevKey, monthTx);
     renderCategoryBars(cur.byCat, cur.expense);
     renderTrend();
     renderSuggestions(cur, prev, monthTx, prevTx);
+    renderAnnualAndBusinesses();
+    renderForecast(cur);
+    renderActivity();
   }
 
   function renderLedger(monthTx){
@@ -455,13 +911,13 @@ import {
         var cls = t.type === "income" ? "in" : (t.category === SAVINGS_CAT ? "save" : "out");
         var sign = t.type === "income" ? "+" : "−";
         var label = t.note ? escapeHtml(t.note) : escapeHtml(t.category);
-        return '<div class="row" data-id="'+t.id+'">'
+        return '<div class="row" data-id="'+escapeHtml(t.id)+'">'
           + '<div class="desc">'
           +   '<span class="note" title="'+label+'">'+ label +'</span>'
-          +   '<span class="pill" style="color:'+catColor(t)+'"><span class="dot"></span>'+escapeHtml(t.category)+'</span>'
+          +   '<span class="pill" style="color:'+catColor(t)+'"><span class="dot"></span>'+escapeHtml(t.category)+' · '+escapeHtml(businessName(businessIdFor(t)))+'</span>'
           + '</div>'
           + '<span class="amt num '+cls+'">'+sign+' '+money(t.amount)+'</span>'
-          + '<button class="del" data-id="'+t.id+'" aria-label="Supprimer">✕</button>'
+          + '<button class="del" data-id="'+escapeHtml(t.id)+'" aria-label="Supprimer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-11 0 1 14h12l1-14m-9 4v6m4-6v6"/></svg></button>'
           + '</div>';
       }).join("");
       return '<div class="day-group"><div class="day-head">'+dayLabel(g.date)+'</div>'+rows+'</div>';
@@ -509,7 +965,7 @@ import {
     lines += reportLine("Entrées", money(cur.income), prev.income ? (cur.income-prev.income)/prev.income : null);
     lines += reportLine("Sorties courantes", money(cur.expense), prev.expense ? (cur.expense-prev.expense)/prev.expense : null);
     lines += reportLine("Épargne", money(cur.savings), prev.savings ? (cur.savings-prev.savings)/prev.savings : null);
-    if (top) lines += reportLine("Plus grosse catégorie", top + " · " + topShare + "%", null);
+    if (top) lines += reportLine("Plus grosse catégorie", escapeHtml(top) + " · " + topShare + "%", null);
 
     var note = "Ce mois-ci, "+ (cur.leftover>=0 ? "il vous reste " + money(cur.leftover) + " non assigné après vos sorties et votre épargne." : "vos sorties et votre épargne dépassent vos entrées de " + money(Math.abs(cur.leftover)) + ".");
     if (prev.income || prev.expense){
@@ -607,6 +1063,19 @@ import {
       tips.push(["attention", money(cur.leftover)+" n'est encore assigné à aucune catégorie d'épargne. Enregistrez ce montant en \""+SAVINGS_CAT+"\" pour qu'il fasse vraiment grossir votre capital plutôt que de se diluer dans les dépenses courantes."]);
     }
 
+    var losses = state.businesses.map(function(b){
+      var net = monthTx.filter(function(t){ return businessIdFor(t) === b.id; })
+        .reduce(function(sum,t){
+          if (t.type === "income") return sum+t.amount;
+          return sum-(t.category === SAVINGS_CAT ? 0 : t.amount);
+        },0);
+      return { name:b.name, net:net };
+    }).filter(function(b){ return b.net < 0; })
+      .sort(function(a,b){ return a.net-b.net; });
+    if (losses.length){
+      tips.push(["attention", "Le secteur "+escapeHtml(losses[0].name)+" est en perte de "+money(Math.abs(losses[0].net))+" ce mois-ci. Vérifiez ses revenus et charges avant d’y réinvestir."]);
+    }
+
     var top = topCategory(cur.byCat);
     if (top && cur.expense > 0){
       var share = cur.byCat[top] / cur.expense;
@@ -615,7 +1084,7 @@ import {
         if (top === "Abonnements") advice = "Listez vos abonnements actifs : beaucoup de gens paient pour au moins un service qu'ils n'utilisent plus.";
         if (top === "Alimentation") advice = "Comparer les circulaires ou cuisiner davantage à la maison peut réduire ce poste sans changer votre mode de vie.";
         if (top === "Loisirs") advice = "Aucun besoin de tout couper : repérez une ou deux sorties du mois prochain à espacer.";
-        tips.push(["info", top+" représente "+Math.round(share*100)+"% de vos sorties courantes ce mois-ci — c'est votre plus gros poste. "+advice]);
+        tips.push(["info", escapeHtml(top)+" représente "+Math.round(share*100)+"% de vos sorties courantes ce mois-ci — c'est votre plus gros poste. "+advice]);
       }
     }
 
@@ -624,7 +1093,7 @@ import {
       if (before && before > 5){
         var delta = (cur.byCat[c]-before)/before;
         if (delta > 0.20){
-          tips.push(["attention", "La catégorie "+c+" a augmenté de "+Math.round(delta*100)+"% par rapport au mois dernier ("+money(before)+" → "+money(cur.byCat[c])+")."]);
+          tips.push(["attention", "La catégorie "+escapeHtml(c)+" a augmenté de "+Math.round(delta*100)+"% par rapport au mois dernier ("+money(before)+" → "+money(cur.byCat[c])+")."]);
         }
       }
     });

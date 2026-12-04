@@ -1,8 +1,8 @@
 # Béranger Épargne
 
-Registre financier personnel : suivi des entrées et sorties d'argent, rapport mensuel généré automatiquement, et suggestions d'épargne calculées à partir de vos propres données.
+Registre financier multi-secteurs : suivi des entrées et sorties, rémunérations transférées vers le secteur Personnel, journal d'activité quotidien, prévisions mensuelles, résultats par secteur et suggestions calculées à partir de vos données.
 
-C'est une application web statique (HTML/CSS/JS, aucune dépendance, aucun serveur). Toutes les données restent dans le navigateur de l'utilisateur (`localStorage`) rien n'est envoyé nulle part. C'est aussi une PWA (Progressive Web App) : installable, avec un service worker pour fonctionner hors ligne.
+C'est une application web statique (HTML/CSS/JS, aucune dépendance à installer, aucun serveur applicatif). Les données restent dans le navigateur (`localStorage`) sauf si l'utilisateur choisit de se connecter avec Google pour synchroniser les opérations via Firebase. C'est aussi une PWA (Progressive Web App) : installable, avec un service worker pour fonctionner hors ligne.
 
 ## Développement local
 
@@ -38,6 +38,8 @@ L'application est une PWA, donc elle peut être empaquetée en application Andro
 - Fournir un lien vers une politique de confidentialité publique — `privacy.html` dans ce dépôt est prêt à être publié tel quel (complétez la date et le courriel de contact avant publication).
 - Téléverser le `.aab` généré par PWABuilder et soumettre pour révision.
 
-## Sauvegarde des données
+## Données et sauvegarde
 
-Comme les données vivent uniquement sur l'appareil, utilisez le bouton **Exporter** régulièrement (ex. une fois par mois) pour garder une copie JSON de votre registre. **Importer** permet de la recharger, par exemple après avoir changé d'appareil.
+Les secteurs, activités et prévisions sont stockés localement dans le navigateur. Les opérations sont également stockées localement et peuvent être synchronisées avec Firestore après connexion avec Google. Utilisez **Exporter** régulièrement pour créer une sauvegarde JSON complète (opérations, secteurs, activités et prévisions). **Importer** fusionne cette sauvegarde avec les données existantes; les anciennes sauvegardes contenant seulement une liste d'opérations restent prises en charge.
+
+Le secteur **Personnel** est créé automatiquement et ne peut pas être supprimé. Pour enregistrer un transfert de rémunération, choisissez la sortie **Rémunération (vers perso)** dans un autre secteur : l'entrée correspondante **Rémunération (depuis business)** est ajoutée automatiquement à Personnel.

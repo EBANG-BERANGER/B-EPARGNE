@@ -1,7 +1,7 @@
 {
   "name": "Béranger Épargne",
   "short_name": "Béranger Épargne",
-  "description": "Registre financier personnel avec rapport mensuel automatique et suggestions d'épargne.",
+  "description": "Registre financier multi-secteurs avec suivi d'activité et prévisions mensuelles.",
   "lang": "fr-CA",
   "start_url": "./index.html",
   "scope": "./",
